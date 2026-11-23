@@ -115,7 +115,8 @@ function M.page_keys(direction, half)
 	local win = vim.api.nvim_get_current_win()
 	local insert = vim.api.nvim_get_mode().mode == "t"
 	if insert then
-		if direction > 0 or live_top(win) == 1 then return "" end
+		-- Consume the key so on_key sees the next scroll shortcut on its own.
+		if direction > 0 or live_top(win) == 1 then return "<Ignore>" end
 		wheel_insert[win] = vim.api.nvim_get_current_buf()
 	end
 	paused[win], wheel_down[win] = true, nil

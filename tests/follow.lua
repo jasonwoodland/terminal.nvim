@@ -54,6 +54,11 @@ for _, case in ipairs({ { false, false }, { false, true }, { true, false }, { tr
 			assert(ui.lua([[return vim.fn.winsaveview().topline]]) == math.max(1, top - rows), 'shortcut scroll distance')
 			ui.input(keys[2])
 			ui.wait([[return vim.fn.mode() == 't']], 'keyboard resumes terminal input at bottom')
+			ui.input(keys[2])
+			ui.input(keys[1])
+			ui.wait([[return vim.fn.mode() == 'n' and require('terminal.follow').is_wheel_paused(vim.api.nvim_get_current_win())]], 'scrolling up after an extra down remembers terminal input')
+			ui.input(keys[2])
+			ui.wait([[return vim.fn.mode() == 't']], 'scrolling back resumes input again')
 		end
 		ui.input('<C-\\><C-n><C-S-u><C-S-d>')
 		ui.wait([[return vim.fn.mode() == 'n' and not require('terminal.follow').is_wheel_paused(vim.api.nvim_get_current_win())]], 'normal mode stays normal')
