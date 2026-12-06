@@ -224,7 +224,26 @@ end
 -- dimensions instead of the tiny aucmd window used by nvim_buf_call.
 -- num_panes: how many panes will share the row/float (for width calculation)
 -- tab_count: how many terminal tabs will exist once this terminal opens
-function M.termopen_with_size(bufnr, num_panes, tab_count, opts)
+-- Replay through the PTY's output, before the new program can print or read.
+local replay_finished = "\27]697;terminal.nvim-scrollback-restored"
+
+local function place_restored_cursor(win, buf)
+	if not vim.b[buf].terminal_restore_cursor then return end
+	vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), 0 })
+	vim.b[buf].terminal_restore_cursor = nil
+end
+
+local function replay_command(cmd, path)
+	local replay = 'exec 3<"$1" || exit; /bin/rm -f -- "$1"; /bin/cat <&3; exec 3<&-'
+	if type(cmd) == "string" then
+		return vim.fn.shellescape("/bin/sh") .. " -c " .. vim.fn.shellescape(replay)
+			.. " sh " .. vim.fn.shellescape(path) .. ";\n" .. cmd
+	end
+	local wrapped = { "/bin/sh", "-c", replay .. '; shift; exec "$@"', "sh", path }
+	return vim.list_extend(wrapped, cmd)
+end
+
+function M.termopen_with_size(bufnr, num_panes, tab_count, opts, scrollback, styles)
 	opts = opts or require("terminal.launch").normalize()
 	vim.b[bufnr].terminal_managed = true
 	vim.b[bufnr].term_owner_tab = vim.api.nvim_get_current_tabpage()
@@ -249,8 +268,38 @@ function M.termopen_with_size(bufnr, num_panes, tab_count, opts)
 		width = math.floor(vim.o.columns / num_panes)
 	end
 
-	local tmp_win
+	local tmp_win, replay_path
 	local ok, job = pcall(function()
+		local cmd = opts.cmd
+		if scrollback and #scrollback > 0 then
+			local fd, path = vim.uv.fs_mkstemp(vim.fn.tempname() .. "-XXXXXX")
+			assert(fd, path)
+			replay_path = path
+			local lines = {}
+			local replay = require("terminal.scrollback")
+			for row, line in ipairs(scrollback) do
+				lines[row] = replay.encode(line, type(styles) == "table" and styles[tostring(row)])
+			end
+			-- End on a new row so the restarted job begins below the marker.
+			lines[#lines + 1] = "\27[0;37m[Session restored " .. os.date("%Y-%m-%d %H:%M:%S") .. "]\27[0m"
+			local data = table.concat(lines, "\n") .. "\n" .. replay_finished .. "\7"
+			local written, err = vim.uv.fs_write(fd, data, 0)
+			vim.uv.fs_close(fd)
+			assert(written == #data, err or "could not write saved scrollback")
+			cmd = replay_command(cmd, path)
+			vim.api.nvim_create_autocmd("TermRequest", {
+				buffer = bufnr,
+				callback = function(ev)
+					if ev.data.sequence ~= replay_finished and ev.data.sequence ~= replay_finished .. "\7" then return end
+					vim.schedule(function()
+						if not vim.api.nvim_buf_is_valid(bufnr) then return end
+						vim.b[bufnr].terminal_restore_cursor = true
+						for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do place_restored_cursor(win, bufnr) end
+					end)
+					return true
+				end,
+			})
+		end
 		tmp_win = vim.api.nvim_open_win(bufnr, true, {
 			relative = "editor",
 			width = math.max(width, 1),
@@ -260,12 +309,14 @@ function M.termopen_with_size(bufnr, num_panes, tab_count, opts)
 			noautocmd = true,
 		})
 		local env = opts.env and next(opts.env) and opts.env or nil
-		return vim.fn.termopen(opts.cmd, {
+		return vim.fn.termopen(cmd, {
 			cwd = opts.cwd, env = env, on_stdout = require('terminal.mouse').observe(bufnr),
+			on_exit = replay_path and function() vim.uv.fs_unlink(replay_path) end or nil,
 		})
 	end)
 	if state.win_valid(tmp_win) then vim.api.nvim_win_close(tmp_win, true) end
 	if not ok or job <= 0 then
+		if replay_path then vim.uv.fs_unlink(replay_path) end
 		require('terminal.mouse').detach(bufnr)
 		state.remove_term_from_order(bufnr)
 		if vim.api.nvim_buf_is_valid(bufnr) then vim.api.nvim_buf_delete(bufnr, { force = true }) end
@@ -615,6 +666,7 @@ local function open_tab_windows(entry, tab_idx, created, scratches)
 			if state.win_valid(win) then
 				vim.api.nvim_win_set_buf(win, bufs[i])
 				apply_pane_winopts(win, float_winblend, show_winbar and top[win])
+				place_restored_cursor(win, bufs[i])
 			end
 		end
 	end)
@@ -736,6 +788,7 @@ function M.swap_tab_buffers(target_entry, target_idx)
 			vim.api.nvim_win_set_buf(win, target_bufs[i])
 			-- Re-apply window options (nvim_win_set_buf restores buffer's saved WinInfo)
 			apply_pane_winopts(win, float_winblend, show_winbar and top[win])
+			place_restored_cursor(win, target_bufs[i])
 			-- Update z-index in float mode if focus changed
 			if is_float then
 				vim.api.nvim_win_set_config(win, { zindex = (i == focus_idx) and 31 or 30 })

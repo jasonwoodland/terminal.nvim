@@ -3,7 +3,8 @@ vim.opt.runtimepath:prepend(root)
 vim.env.SHELL, vim.o.shell = "/bin/sh", "/bin/sh"
 local terminal = require("terminal")
 local state = require("terminal.state")
-terminal.setup({ keys = false, set_buffer_name = false, float = { padding = { x = 2, y = 2 } } })
+terminal.setup({ keys = false, set_buffer_name = false,
+	float = { padding = { x = 2, y = 2 } } })
 local function settle() vim.wait(150, function() return false end) end
 local one, two = directory .. "/one.txt", directory .. "/two.txt"
 if vim.env.TERMINAL_SESSION_PHASE == "write" then
@@ -11,9 +12,14 @@ if vim.env.TERMINAL_SESSION_PHASE == "write" then
 	vim.fn.writefile({ "alpha", "beta", "gamma" }, two)
 	vim.cmd.edit(one)
 	terminal.new({ name = "Frontend",
-		cmd = { "python3", "-c", "import sys; print('hello|world'); sys.stdin.readline()" },
+		cmd = { "python3", "-c", "import sys; print('hello|world'); print('input:' + sys.stdin.readline().strip(), flush=True); sys.stdin.readline()" },
 		env = { SESSION_QUOTING = "line one\nline two | ' \" \\" },
 	})
+	local frontend = vim.api.nvim_get_current_buf()
+	vim.api.nvim_chan_send(vim.b[frontend].terminal_job_id, "saved transcript\n")
+	assert(vim.wait(3000, function()
+		return vim.tbl_contains(vim.api.nvim_buf_get_lines(frontend, 0, -1, false), "input:saved transcript")
+	end))
 	local tests = terminal.vsplit({ name = "Tests" })
 	terminal.hsplit({ name = "Logs" })
 	terminal.new({ name = "Database" })
@@ -82,6 +88,23 @@ else
 		if item.title == "Frontend" then
 			assert(vim.b[item.bufnr].terminal_launch.env.SESSION_QUOTING == "line one\nline two | ' \" \\",
 				"native session preserves quoted commands and environment values")
+			local function has_line(text)
+				return vim.tbl_contains(vim.api.nvim_buf_get_lines(item.bufnr, 0, -1, false), text)
+			end
+			assert(has_line("input:saved transcript"), "hidden terminal scrollback survives session restore")
+			local lines = vim.api.nvim_buf_get_lines(item.bufnr, 0, -1, false)
+			local marker_start, marker_end
+			for row, line in ipairs(lines) do
+				if line:find("[Session restored ", 1, true) == 1 then marker_start = row end
+				if marker_start and line:sub(-1) == "]" then marker_end = row; break end
+			end
+			assert(marker_end and lines[marker_start - 1] == "input:saved transcript"
+				and lines[marker_end + 1] == "hello|world"
+				and table.concat(lines, "", marker_start, marker_end)
+					:match("^%[Session restored %d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d%]$"),
+				"restore marker separates saved history from fresh output")
+			vim.api.nvim_chan_send(vim.b[item.bufnr].terminal_job_id, "new job\n")
+			assert(vim.wait(3000, function() return has_line("input:new job") end), "restored job accepts input")
 		end
 	end
 	local ordinary = 0
@@ -98,6 +121,14 @@ else
 	settle()
 	assert(#vim.t.term_winids == 3 and state.get_title(vim.api.nvim_get_current_buf()) == "Tests",
 		"nested pane layout and selected pane are restored")
+	for _, item in ipairs(terminal.list()) do
+		if item.title == "Frontend" then
+			for _, win in ipairs(vim.fn.win_findbuf(item.bufnr)) do
+				assert(vim.api.nvim_win_get_cursor(win)[1] == vim.api.nvim_buf_line_count(item.bufnr),
+					"restored hidden pane opens with its cursor at the bottom")
+			end
+		end
+	end
 	assert(vim.v.errmsg == "", "native session has no asynchronous errors")
 	-- Malformed metadata and failed launches must preserve native editor tabs.
 	local data = vim.json.decode(payload)

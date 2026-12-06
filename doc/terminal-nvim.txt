@@ -38,6 +38,9 @@ Open the workspace as a bottom drawer or a floating window, and zoom it to
 fill the editor area.  Use |terminal.nvim-mappings| to switch terminal tabs
 and |terminal.nvim-wincmd| to navigate and arrange panes.
 
+On Unix with Neovim 0.13+, native sessions restore terminal scrollback,
+including hidden panes and colors where available.  See |terminal.nvim-restart|.
+
 ==============================================================================
 2. Requirements					  *terminal.nvim-requirements*
 
@@ -978,8 +981,13 @@ Terminal tabs, pane sizes, focus/modes, custom names, launch commands, current
 directories, environment overrides and view modes are preserved.  Each pane's
 current directory is detected when saving, including hidden panes, so shell cd
 changes survive restart.  Detection uses the new-pane fallbacks.  Jobs start
-fresh; scrollback and commands typed into a shell are not saved.  Ordinary
-:term buffers retain Neovim's native session behavior.
+fresh.  Ordinary :term buffers retain Neovim's native session behavior.
+
+On Unix, sessions save the contents of managed terminals, including hidden
+panes.  Loading the session with -S replays the history before starting each
+job.  Colors are saved for rows Neovim can render and inspect.  Other rows
+use plain text.  'scrollback' still applies.  Set `session_scrollback = false`
+in setup to keep terminal output out of session files.
 
 ------------------------------------------------------------------------------
 Telescope integration				     *terminal.nvim-telescope*

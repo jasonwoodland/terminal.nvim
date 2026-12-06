@@ -66,6 +66,14 @@ local function snapshot()
 						cmd = vim.deepcopy(settings.cmd), cwd = require("terminal.cwd").resolve(buf), env = env,
 						name = vim.b[buf].terminal_custom_name, mode = pane_mode,
 					}
+					if config.config.session_scrollback then
+						local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+						while lines[#lines] and not lines[#lines]:match("%S") do lines[#lines] = nil end
+						if #lines > 0 then
+							saved.panes[pane].scrollback = lines
+							saved.panes[pane].scrollback_styles = require("terminal.scrollback").capture(buf, lines)
+						end
+					end
 					if buf == focus then saved.focus = pane end
 					if live[buf] then
 						visible = visible + 1
@@ -130,6 +138,12 @@ local function validate(data)
 				assert(seen[i], "pane is missing from layout")
 				assert(type(pane) == "table" and (pane.mode == "t" or pane.mode == "n"), "invalid pane mode")
 				assert(pane.cmd ~= nil and type(pane.cwd) == "string", "invalid saved launch settings")
+				if pane.scrollback ~= nil then
+					assert(vim.islist(pane.scrollback), "invalid saved scrollback")
+					for _, line in ipairs(pane.scrollback) do
+						assert(type(line) == "string" and not line:find("\n", 1, true), "invalid saved scrollback line")
+					end
+				end
 				pane.launch = launch.normalize({ cmd = pane.cmd, cwd = pane.cwd, env = pane.env, name = pane.name })
 			end
 		end
@@ -195,7 +209,8 @@ local function restore_data(data, targets)
 					local buf = vim.api.nvim_create_buf(false, true)
 					buffers[#buffers + 1] = buf
 					bufs[pane] = buf
-					window.termopen_with_size(buf, #saved.panes, #workspace.entries, settings.launch)
+					window.termopen_with_size(buf, #saved.panes, #workspace.entries, settings.launch,
+						config.config.session_scrollback and settings.scrollback or nil, settings.scrollback_styles)
 					vim.b[buf].term_mode = settings.mode
 					modes[tostring(buf)] = settings.mode
 				end

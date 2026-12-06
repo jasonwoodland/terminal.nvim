@@ -26,6 +26,7 @@ M.config = {
 	float_zoom_show_tabline = true,
 	float_zoom_hide_cmdline = false,
 	set_buffer_name = true,
+	session_scrollback = true,
 	osc_notifications = true,
 	osc_colors = true,
 	cabbrev = true,
@@ -156,6 +157,7 @@ function M.setup(user_config)
 	assert(user_config == nil or type(user_config) == "table", "terminal configuration must be a table")
 	local candidate = vim.tbl_deep_extend("force", vim.deepcopy(defaults), user_config or {})
 	assert(type(candidate.cabbrev) == "boolean", "cabbrev must be a boolean")
+	assert(type(candidate.session_scrollback) == "boolean", "session_scrollback must be a boolean")
 	assert(candidate.keys == false or type(candidate.keys) == "table", "keys must be a table or false")
 	if candidate.keys ~= false then
 		for name, value in pairs(candidate.keys) do

@@ -19,6 +19,7 @@ window.
 - Confirm before deleting or resetting a terminal with child processes.
 - Customize or disable the default keymaps.
 - Restore terminal workspaces with `:restart` and native sessions on Neovim 0.13+.
+- [Restore terminal scrollback with native sessions](#restart-and-sessions) on Unix, including hidden panes and colors where available.
 
 ## Installation
 
@@ -728,8 +729,14 @@ settings. `:restart!` discards the session as usual.
 Terminal tabs, pane sizes, focus/modes, names, launch settings and view modes are
 preserved. Each pane's current working directory is captured when saving, so
 `cd` changes survive restart, including in hidden panes. Directory detection
-uses the same fallbacks as new panes. Jobs start fresh; scrollback and commands
-typed into a shell are not saved.
+uses the same fallbacks as new panes. Restored panes start fresh jobs.
+
+On Unix, sessions save the contents of managed terminal buffers, including
+hidden panes. Loading the session with `nvim -S` replays the history before
+starting each job. Colors are saved when Neovim can render and inspect the
+rows, with plain text as the fallback. Neovim's scrollback limit still applies.
+To keep terminal output out of session files, set `session_scrollback = false`
+in `require("terminal").setup()`.
 
 ## Telescope integration
 
