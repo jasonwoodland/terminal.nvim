@@ -243,7 +243,7 @@ local function replay_command(cmd, path)
 	return vim.list_extend(wrapped, cmd)
 end
 
-function M.termopen_with_size(bufnr, num_panes, tab_count, opts, scrollback, styles)
+function M.termopen_with_size(bufnr, num_panes, tab_count, opts, scrollback, styles, scrollback_title)
 	opts = opts or require("terminal.launch").normalize()
 	vim.b[bufnr].terminal_managed = true
 	vim.b[bufnr].term_owner_tab = vim.api.nvim_get_current_tabpage()
@@ -281,7 +281,9 @@ function M.termopen_with_size(bufnr, num_panes, tab_count, opts, scrollback, sty
 				lines[row] = replay.encode(line, type(styles) == "table" and styles[tostring(row)])
 			end
 			-- End on a new row so the restarted job begins below the marker.
-			lines[#lines + 1] = "\27[0;37m[Session restored " .. os.date("%Y-%m-%d %H:%M:%S") .. "]\27[0m"
+			local title = replay.encode(type(scrollback_title) == "string" and scrollback_title or opts.name or "")
+			lines[#lines + 1] = ("\27[0;37m[Restored “%s” at %s]\27[0m"):format(
+				title ~= "" and title or "Session", os.date("%Y-%m-%d %H:%M:%S"))
 			local data = table.concat(lines, "\n") .. "\n" .. replay_finished .. "\7"
 			local written, err = vim.uv.fs_write(fd, data, 0)
 			vim.uv.fs_close(fd)

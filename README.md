@@ -732,8 +732,11 @@ preserved. Each pane's current working directory is captured when saving, so
 uses the same fallbacks as new panes. Restored panes start fresh jobs.
 
 On Unix, sessions save the contents of managed terminal buffers, including
-hidden panes. Loading the session with `nvim -S` replays the history before
-starting each job. Colors are saved when Neovim can render and inspect the
+hidden panes. Before appending scrollback, terminal.nvim sets the session file
+to owner-only access (`0600`). Loading the session with `nvim -S` replays the history before
+starting each job. A marker such as `[Restored “Fix terminal scrollback jumping” at 2026-12-11 09:30:00]`
+shows the pane's title at save time and the local time of restoration.
+Colors are saved when Neovim can render and inspect the
 rows, with plain text as the fallback. Neovim's scrollback limit still applies.
 To keep terminal output out of session files, set `session_scrollback = false`
 in `require("terminal").setup()`.

@@ -41,37 +41,84 @@ local function sgr(attr)
 	return "\27[" .. table.concat(codes, ";") .. "m"
 end
 
--- Use an ordinary split so its cells are available on the default UI grid.
+-- Multigrid assigns a separate grid to each window. Neovim exposes the
+-- mapping to UI clients only. Identify the split while it still holds the
+-- scratch buffer, before any terminal text can be mistaken for another pane.
+local function grid_matches(grid, marker)
+	local ok, cell = pcall(vim.api.nvim__inspect_cell, grid, 0, 0)
+	if not ok or cell[1] ~= marker:sub(1, 1) then return false end
+	for col = 2, #marker do
+		if vim.api.nvim__inspect_cell(grid, 0, col - 1)[1] ~= marker:sub(col, col) then return false end
+	end
+	return true
+end
+
+local grid_offset
+local function capture_grid(win, scratch)
+	for _, ui in ipairs(vim.api.nvim_list_uis()) do
+		if ui.ext_multigrid then
+			vim.cmd("noautocmd setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nowrap")
+			vim.wo[win].winbar = ""
+			local marker = ("tnvim%d"):format(win):sub(1, vim.api.nvim_win_get_width(win))
+			vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { marker })
+			vim.bo[scratch].modified = false
+			vim.cmd("redraw")
+			-- Window and grid handles increase together, with window IDs
+			-- starting higher. Bound the search if the UI changes its layout.
+			if grid_offset and grid_matches(win - grid_offset, marker) then return win - grid_offset end
+			for grid = win, 2, -1 do
+				if grid_matches(grid, marker) then
+					grid_offset = win - grid
+					return grid
+				end
+			end
+			error("could not locate the terminal capture grid")
+		end
+	end
+	return 1
+end
+
 -- Compare text with the buffer before trusting any sampled attributes.
 function M.capture(buf, lines)
 	if not vim.api.nvim__inspect_cell or #vim.api.nvim_list_uis() == 0 then return end
 	local original = vim.api.nvim_get_current_win()
+	local sync = vim.api.nvim_ui_send and vim.o.termsync
+	if sync then
+		-- Keep the outer terminal on the editor frame during the sampling
+		-- redraws. Disable Neovim's per-frame sync so it won't end ours.
+		vim.o.termsync = false
+		vim.api.nvim_ui_send("\27[?2026h")
+	end
 	local win
 	local ok, result = pcall(function()
 		vim.cmd("noautocmd botright new")
 		win = vim.api.nvim_get_current_win()
 		local scratch = vim.api.nvim_win_get_buf(win)
 		vim.bo[scratch].bufhidden = "wipe"
+		local grid = capture_grid(win, scratch)
 		vim.cmd("noautocmd buffer " .. buf)
-		vim.cmd("noautocmd setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nowrap nolist nospell nocursorline nocursorcolumn")
+		vim.cmd("noautocmd setlocal nonumber norelativenumber signcolumn=no foldcolumn=0 nofoldenable nowrap nolist nospell nocursorline nocursorcolumn scrolloff=0 sidescrolloff=0")
 		vim.wo[win].winbar = ""
 		local height = vim.api.nvim_win_get_height(win)
 		local width = vim.api.nvim_win_get_width(win)
+		local origin = grid == 1 and { 0, 0 } or vim.api.nvim_win_get_position(win)
 		assert(height > 0)
-		local origin = vim.api.nvim_win_get_position(win)
+		-- The first inspection enables hlstate and invalidates the grid's
+		-- highlight IDs. Let the redraw below rebuild them before sampling.
+		vim.api.nvim__inspect_cell(grid, 0, 0)
 		local styles = {}
 		for top = 1, #lines, height do
 			vim.fn.winrestview({ lnum = top, topline = top, leftcol = 0, skipcol = 0 })
 			vim.cmd("redraw")
-			local first = vim.fn.line("w0")
 			for row = top, math.min(top + height - 1, #lines) do
-				local screen_row = row - first
+				local position = vim.fn.screenpos(win, row, 1)
 				local line = lines[row]
-				if screen_row >= 0 and screen_row < height and #line > 0 then
+				if position.row > 0 and position.col > 0 and #line > 0 then
 					local cells, parts, previous = {}, {}, nil
 					local col, bytes = 0, 0
 					while col < width do
-						local cell = vim.api.nvim__inspect_cell(1, origin[1] + screen_row, origin[2] + col)
+						local cell = vim.api.nvim__inspect_cell(grid, position.row - origin[1] - 1,
+							position.col - origin[2] + col - 1)
 						local char = cell[1]
 						if not char or char == "" then break end
 						cells[#cells + 1] = char
@@ -86,11 +133,21 @@ function M.capture(buf, lines)
 				end
 			end
 		end
+		if not next(styles) and #lines > 0 then error("no rendered rows matched the saved text") end
 		return next(styles) and styles or nil
 	end)
-	if win and vim.api.nvim_win_is_valid(win) then vim.cmd("noautocmd close!") end
-	if vim.api.nvim_win_is_valid(original) then vim.api.nvim_set_current_win(original) end
-	if ok then return result end
+	local restored, restore_error = pcall(function()
+		if win and vim.api.nvim_win_is_valid(win) then vim.cmd("noautocmd close!") end
+		if vim.api.nvim_win_is_valid(original) then vim.api.nvim_set_current_win(original) end
+		if sync then vim.cmd("redraw") end
+	end)
+	if sync then
+		vim.api.nvim_ui_send("\27[?2026l")
+		vim.o.termsync = true
+	end
+	if ok and restored then return result end
+	vim.notify(("terminal.nvim: saving plain scrollback for buffer %d (%s)"):format(
+		buf, tostring(restore_error or result)), vim.log.levels.WARN)
 end
 
 -- Only allow SGR escapes and require the styled text to equal the saved row.

@@ -1,7 +1,7 @@
 -- Embedded Neovim with an attached UI and its own input/event loop. Consume UI
 -- notifications directly: Neovim's built-in RPC client is not a UI client.
 local M = {}
-function M.start(root, width, height)
+function M.start(root, width, height, multigrid)
 	local uv = vim.uv
 	local input, output, errors = uv.new_pipe(false), uv.new_pipe(false), uv.new_pipe(false)
 	local exited, stderr, replies, sequence = false, {}, {}, 0
@@ -115,7 +115,9 @@ function M.start(root, width, height)
 		assert(#child_errors == 0, table.concat(child_errors, "\n"))
 	end
 	local ok, err = pcall(function()
-		ui.request("nvim_ui_attach", width or 100, height or 36, { rgb = true, ext_linegrid = true, ext_messages = true })
+		ui.request("nvim_ui_attach", width or 100, height or 36, {
+			rgb = true, ext_linegrid = true, ext_messages = true, ext_multigrid = multigrid or false,
+		})
 		ui.lua("vim.opt.runtimepath:prepend(...); vim.env.SHELL = '/bin/sh'; vim.o.swapfile = false", root)
 	end)
 	if not ok then ui.close(); error(err) end

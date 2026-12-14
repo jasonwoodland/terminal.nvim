@@ -22,7 +22,11 @@ if vim.env.TERMINAL_SESSION_PHASE == "write" then
 	end))
 	local tests = terminal.vsplit({ name = "Tests" })
 	terminal.hsplit({ name = "Logs" })
-	terminal.new({ name = "Database" })
+	local database = terminal.new({ cmd = { "/bin/sh", "-c", [[printf '\033]2;Database console\007ready\n'; read -r line]] } })
+	assert(vim.wait(3000, function()
+		return state.get_title(database) == "Database console"
+			and vim.tbl_contains(vim.api.nvim_buf_get_lines(database, 0, -1, false), "ready")
+	end))
 	assert(terminal.focus(tests))
 	terminal.float_toggle()
 	assert(terminal.resize({ width = "80%", height = "75%" }))
@@ -44,6 +48,7 @@ if vim.env.TERMINAL_SESSION_PHASE == "write" then
 	local names = {}
 	for _, item in ipairs(terminal.list()) do names[#names + 1] = vim.api.nvim_buf_get_name(item.bufnr) end
 	vim.cmd("mksession! " .. vim.fn.fnameescape(path))
+	assert(vim.fn.getfperm(path) == "rw-------", "session containing scrollback is private")
 	assert(vim.api.nvim_get_current_tabpage() == tab and vim.api.nvim_get_current_win() == editor,
 		"session writing preserves editor focus")
 	assert(#terminal.list() == 5 and #vim.api.nvim_list_tabpages() == 3 and state.is_term_open(),
@@ -52,13 +57,27 @@ if vim.env.TERMINAL_SESSION_PHASE == "write" then
 	assert(content:find("restore_session", 1, true), "native session includes terminal workspace extension")
 	for _, name in ipairs(names) do assert(not content:find(name, 1, true), "managed terminal URI is excluded from native recreation") end
 	assert(vim.bo[ordinary].buflisted, "ordinary terminal listing is untouched")
+	local chmod = vim.uv.fs_fchmod
+	vim.uv.fs_fchmod = function() return nil, "permission failure" end
+	local saved, err = pcall(vim.cmd, "mksession! " .. vim.fn.fnameescape(path .. ".denied"))
+	vim.uv.fs_fchmod = chmod
+	assert(not saved and tostring(err):find("permission failure", 1, true))
+	assert(not table.concat(vim.fn.readfile(path .. ".denied"), "\n"):find("saved transcript", 1, true))
+	assert(vim.api.nvim_get_current_win() == editor and state.is_term_open(), "failed save restores views")
 	vim.opt.sessionoptions:remove("terminal")
 	vim.cmd("mksession! " .. vim.fn.fnameescape(path .. ".no-terminals"))
 	assert(not table.concat(vim.fn.readfile(path .. ".no-terminals"), "\n"):find("restore_session", 1, true),
 		"sessionoptions without terminal excludes managed workspaces")
 	vim.opt.sessionoptions:append("terminal")
 	vim.opt.sessionoptions:remove("tabpages")
+	local scrollback = require("terminal.scrollback")
+	local capture = scrollback.capture
+	scrollback.capture = function(buf, lines)
+		assert(vim.b[buf].term_owner_tab == tab, "excluded tab was sampled")
+		return capture(buf, lines)
+	end
 	vim.cmd("mksession! " .. vim.fn.fnameescape(path .. ".current"))
+	scrollback.capture = capture
 	assert(vim.api.nvim_get_current_win() == editor and #terminal.list() == 5,
 		"current-tab session writing leaves other workspaces intact")
 elseif vim.env.TERMINAL_SESSION_PHASE == "current" then
@@ -85,7 +104,10 @@ else
 	assert(state.is_term_open(), "drawer is restored behind the focused editor")
 	assert(vim.t.term_drawer_size == "50%", "percentage drawer size survives sessions")
 	for _, item in ipairs(terminal.list()) do
-		if item.title == "Frontend" then
+		if item.title == "Database console" then
+			local history = table.concat(vim.api.nvim_buf_get_lines(item.bufnr, 0, -1, false))
+			assert(history:find("[Restored “Database console” at ", 1, true), "marker uses the saved OSC title: " .. history)
+		elseif item.title == "Frontend" then
 			assert(vim.b[item.bufnr].terminal_launch.env.SESSION_QUOTING == "line one\nline two | ' \" \\",
 				"native session preserves quoted commands and environment values")
 			local function has_line(text)
@@ -95,13 +117,13 @@ else
 			local lines = vim.api.nvim_buf_get_lines(item.bufnr, 0, -1, false)
 			local marker_start, marker_end
 			for row, line in ipairs(lines) do
-				if line:find("[Session restored ", 1, true) == 1 then marker_start = row end
+				if line:find("[Restored ", 1, true) == 1 then marker_start = row end
 				if marker_start and line:sub(-1) == "]" then marker_end = row; break end
 			end
 			assert(marker_end and lines[marker_start - 1] == "input:saved transcript"
 				and lines[marker_end + 1] == "hello|world"
 				and table.concat(lines, "", marker_start, marker_end)
-					:match("^%[Session restored %d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d%]$"),
+					:match("^%[Restored “Frontend” at %d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d%]$"),
 				"restore marker separates saved history from fresh output")
 			vim.api.nvim_chan_send(vim.b[item.bufnr].terminal_job_id, "new job\n")
 			assert(vim.wait(3000, function() return has_line("input:new job") end), "restored job accepts input")

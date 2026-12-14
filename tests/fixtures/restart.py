@@ -119,14 +119,28 @@ with tempfile.TemporaryDirectory(prefix="terminal-restart-") as directory:
             target = base / (title + " working directory")
             target.mkdir()
             cwd_targets[title] = str(target.resolve())
+        # Exercise the first color capture in this Neovim. Inspecting the UI
+        # grid before :restart would itself initialize Neovim's hlstate.
+        (Path(cwd_targets["Shell"]) / "colors").write_bytes(
+            b"\x1b[31mR\x1b[2;38;2;12;34;56;48;2;65;43;21mGB\x1b[0m sample\n"
+        )
         query(
             "local targets = vim.json.decode(" + json.dumps(json.dumps(cwd_targets)) + "); "
             "for _, item in ipairs(require('terminal').list()) do "
             "local dir = targets[item.title]; vim.fn.chansend(vim.b[item.bufnr].terminal_job_id, "
-            "'cd ' .. vim.fn.shellescape(dir) .. '; touch ready\\n') end; return true"
+            "'cd ' .. vim.fn.shellescape(dir) .. '; ' .. (item.title == 'Shell' and 'cat colors; ' or '') "
+            ".. 'touch ready\\n') end; return true"
         )
         wait_for(lambda: all((Path(path) / "ready").exists() for path in cwd_targets.values()),
                  "all shells finish cd before restart")
+        sample_row = """
+            local buf
+            for _, pane in ipairs(require('terminal').list()) do
+                if pane.title == 'Shell' then buf = pane.bufnr end
+            end
+            local row = vim.fn.index(vim.api.nvim_buf_get_lines(buf, 0, -1, false), 'RGB sample') + 1
+        """.replace("\n", " ")
+        wait_for(lambda: query(sample_row + "return row > 0"), "hidden pane receives colored sample")
         subprocess.run([nvim, "--server", address, "--remote-send", "<C-\\><C-n><Esc>:restart<CR>"], check=True, timeout=3)
 
         def restored():
@@ -138,6 +152,19 @@ with tempfile.TemporaryDirectory(prefix="terminal-restart-") as directory:
         assert Path(after["file"]).resolve() == two.resolve() and after["reason"] == "restart", after
         names = query("return vim.tbl_map(function(item) return item.title end, require('terminal').list())")
         assert sorted(names) == ["Database", "Server", "Shell", "Tests"], names
+        wait_for(lambda: query(sample_row + "return row > 0"), "hidden pane replays colored sample")
+        colors = query(sample_row + """
+            vim.cmd('noautocmd botright sbuffer ' .. buf)
+            vim.api.nvim_win_set_cursor(0, {row, 0})
+            vim.api.nvim__inspect_cell(1, 0, 0)
+            vim.cmd('redraw!')
+            local pos = vim.fn.screenpos(0, row, 2)
+            local cell = vim.api.nvim__inspect_cell(1, pos.row - 1, pos.col - 1)
+            vim.cmd('noautocmd close')
+            return cell
+        """.replace("\n", " "))
+        assert colors[0] == "G" and colors[1].get("dim") and colors[1].get("foreground") == 0x0C2238 \
+            and colors[1].get("background") == 0x412B15, colors
         restored_cwds = query(
             "local result = {}; for _, item in ipairs(require('terminal').list()) do "
             "result[item.title] = require('terminal.cwd').resolve(item.bufnr) end; return result"

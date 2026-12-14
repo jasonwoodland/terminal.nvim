@@ -27,8 +27,29 @@ local function encode_layout(node, indices)
 	return result
 end
 
-local function snapshot()
+local function append_session(path, data, has_scrollback)
+	local command = "lua do local ok, session = pcall(require, 'terminal.session'); if ok then session.restore_session("
+		.. string.format("%q", vim.json.encode(data)) .. ") end end\n"
+	local fd = assert(vim.uv.fs_open(path, "a", 384))
+	local ok, err = pcall(function()
+		if has_scrollback then
+			assert(vim.uv.fs_fchmod(fd, 384)) -- 0600
+		end
+		local written = 0
+		while written < #command do
+			local count = assert(vim.uv.fs_write(fd, command:sub(written + 1), -1))
+			assert(count > 0, "could not extend native session")
+			written = written + count
+		end
+	end)
+	local closed, close_error = vim.uv.fs_close(fd)
+	if not ok then error(err, 0) end
+	assert(closed, close_error)
+end
+
+local function snapshot(all_tabs)
 	local result = { version = 1, selected = 0, workspaces = {} }
+	local has_scrollback = false
 	local current_tab, current_win = vim.api.nvim_get_current_tabpage(), vim.api.nvim_get_current_win()
 	for tabnr, tabpage in ipairs(vim.api.nvim_list_tabpages()) do
 		local order = state.get_tabs(tabpage)
@@ -66,10 +87,12 @@ local function snapshot()
 						cmd = vim.deepcopy(settings.cmd), cwd = require("terminal.cwd").resolve(buf), env = env,
 						name = vim.b[buf].terminal_custom_name, mode = pane_mode,
 					}
-					if config.config.session_scrollback then
+					if config.config.session_scrollback and (all_tabs or tabpage == current_tab) then
 						local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 						while lines[#lines] and not lines[#lines]:match("%S") do lines[#lines] = nil end
 						if #lines > 0 then
+							has_scrollback = true
+							saved.panes[pane].scrollback_title = state.get_title(buf)
 							saved.panes[pane].scrollback = lines
 							saved.panes[pane].scrollback_styles = require("terminal.scrollback").capture(buf, lines)
 						end
@@ -90,7 +113,7 @@ local function snapshot()
 		end
 	end
 	assert(#result.workspaces > 0, "No managed terminals to save")
-	return result
+	return result, has_scrollback
 end
 
 local function integer(value, minimum, maximum)
@@ -210,7 +233,8 @@ local function restore_data(data, targets)
 					buffers[#buffers + 1] = buf
 					bufs[pane] = buf
 					window.termopen_with_size(buf, #saved.panes, #workspace.entries, settings.launch,
-						config.config.session_scrollback and settings.scrollback or nil, settings.scrollback_styles)
+						config.config.session_scrollback and settings.scrollback or nil, settings.scrollback_styles,
+						settings.scrollback_title)
 					vim.b[buf].term_mode = settings.mode
 					modes[tostring(buf)] = settings.mode
 				end
@@ -311,8 +335,10 @@ function M.setup()
 				if #state.get_tabs(tabpage) > 0 then has_terminals = true; break end
 			end
 			if not has_terminals then return end
+			local all_tabs = vim.tbl_contains(vim.opt.sessionoptions:get(), "tabpages")
+			local data, has_scrollback = snapshot(all_tabs)
 			local context = {
-				data = snapshot(), listed = {}, views = {},
+				data = data, has_scrollback = has_scrollback, listed = {}, views = {},
 				focus = focus_context.capture(),
 				tabpage = vim.api.nvim_get_current_tabpage(), win = vim.api.nvim_get_current_win(),
 				previous_session = vim.v.this_session,
@@ -323,7 +349,6 @@ function M.setup()
 			vim.schedule(function()
 				if pending == context then pending = nil; recover(context) end
 			end)
-			local all_tabs = vim.tbl_contains(vim.opt.sessionoptions:get(), "tabpages")
 			local original_tabnr = vim.api.nvim_tabpage_get_number(context.tabpage)
 			local included, selected = {}, 0
 			for index, workspace in ipairs(context.data.workspaces) do
@@ -366,9 +391,7 @@ function M.setup()
 				or stat.mtime.sec ~= old.mtime.sec or stat.mtime.nsec ~= old.mtime.nsec or stat.size ~= old.size)
 			local ok, err = pcall(function()
 				if written and #context.data.workspaces > 0 then
-					local command = "lua do local ok, session = pcall(require, 'terminal.session'); if ok then session.restore_session("
-						.. string.format("%q", vim.json.encode(context.data)) .. ") end end"
-					assert(vim.fn.writefile({ command }, path, "a") == 0, "could not extend native session")
+					append_session(path, context.data, context.has_scrollback)
 				end
 			end)
 			recover(context)
